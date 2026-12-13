@@ -1,0 +1,147 @@
+name: Xplainer documentary
+# One permanent workflow for every video. Upload project.zip (from CHAT 2) to the repo, then run a step.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: "Which step to run"
+        required: true
+        type: choice
+        default: "1 - stills (contact sheets)"
+        options:
+          - "0 - photos (paste links below: download + licence check)"
+          - "1 - stills (contact sheets)"
+          - "2 - full render (video, no sound)"
+          - "3 - assemble only (if step 2 failed at the end)"
+          - "4 - sound + captions (final video)"
+          - "5 - QC sheets"
+      photo_links:
+        description: "Only for step 0: paste Gemini's photo links here, in order (p01 first)"
+        required: false
+        type: string
+        default: ""
+permissions:
+  actions: read
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  photos:
+    if: startsWith(inputs.step, '0')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && (pip install -q pillow || pip install -q --break-system-packages pillow)
+      - run: python3 kit/photos.py "$LINKS" out
+        env:
+          LINKS: ${{ inputs.photo_links }}
+      - uses: actions/upload-artifact@v4
+        with: { name: photos, path: out/, retention-days: 14 }
+
+  stills:
+    if: startsWith(inputs.step, '1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/stills.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: contact-sheets, path: out/, retention-days: 7 }
+
+  plan:
+    if: startsWith(inputs.step, '2')
+    runs-on: ubuntu-24.04
+    outputs:
+      inserts: ${{ steps.p.outputs.inserts }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          unzip -o -q project.zip -d work
+          J=$(find work -name project.json | head -1)
+          L=$(python3 -c "import json,sys;p=sys.argv[1] if len(sys.argv)>1 else '';l=json.load(open(p)).get('inserts',[]) if p else [];print(json.dumps([str(x) for x in l] or ['none']))" $J)
+          echo "insert list: $L"
+          echo "inserts=$L" >> "$GITHUB_OUTPUT"
+
+  board:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/board_shard.sh ${{ matrix.shard }} 20
+      - uses: actions/upload-artifact@v4
+        with: { name: "board-part-${{ matrix.shard }}", path: parts/, retention-days: 3 }
+
+  inserts:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(needs.plan.outputs.inserts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/insert.sh ${{ matrix.n }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "insert-${{ matrix.n }}", path: inserts/, retention-days: 3, if-no-files-found: ignore }
+
+  assemble:
+    needs: [board, inserts]
+    if: always() && needs.board.result == 'success' && needs.inserts.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - uses: actions/download-artifact@v4
+        with: { pattern: "board-part-*", path: parts, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "insert-*", path: inserts, merge-multiple: true }
+        continue-on-error: true
+      - run: bash kit/assemble.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: master-video, path: out/master_video.mp4, retention-days: 7 }
+
+  assemble_only:
+    if: startsWith(inputs.step, '3')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/assemble.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: master-video, path: out/master_video.mp4, retention-days: 7 }
+
+  sound:
+    if: startsWith(inputs.step, '4')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/sound.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: final-video, path: out/final.mp4, retention-days: 14 }
+
+  qc:
+    if: startsWith(inputs.step, '5')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/qc.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: qc-sheets, path: out/, retention-days: 7 }
