@@ -7,12 +7,19 @@ on:
         description: "Which step to run"
         required: true
         type: choice
+        default: "1 - stills (contact sheets)"
         options:
+          - "0 - photos (paste links below: download + licence check)"
           - "1 - stills (contact sheets)"
           - "2 - full render (video, no sound)"
           - "3 - assemble only (if step 2 failed at the end)"
           - "4 - sound + captions (final video)"
           - "5 - QC sheets"
+      photo_links:
+        description: "Only for step 0: paste Gemini's photo links here, in order (p01 first)"
+        required: false
+        type: string
+        default: ""
 permissions:
   actions: read
   contents: read
@@ -20,6 +27,19 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
+  photos:
+    if: startsWith(inputs.step, '0')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && (pip install -q pillow || pip install -q --break-system-packages pillow)
+      - run: python3 kit/photos.py "$LINKS" out
+        env:
+          LINKS: ${{ inputs.photo_links }}
+      - uses: actions/upload-artifact@v4
+        with: { name: photos, path: out/, retention-days: 14 }
+
   stills:
     if: startsWith(inputs.step, '1')
     runs-on: ubuntu-24.04
@@ -125,4 +145,3 @@ jobs:
       - run: bash kit/qc.sh
       - uses: actions/upload-artifact@v4
         with: { name: qc-sheets, path: out/, retention-days: 7 }
-        
