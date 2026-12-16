@@ -56,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       inserts: ${{ steps.p.outputs.inserts }}
+      inserts3d: ${{ steps.p.outputs.inserts3d }}
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -65,6 +66,9 @@ jobs:
           L=$(python3 -c "import json,sys;p=sys.argv[1] if len(sys.argv)>1 else '';l=json.load(open(p)).get('inserts',[]) if p else [];print(json.dumps([str(x) for x in l] or ['none']))" $J)
           echo "insert list: $L"
           echo "inserts=$L" >> "$GITHUB_OUTPUT"
+          L3=$(python3 -c "import json,sys;l=json.load(open(sys.argv[1])).get('inserts3d',[]);print(json.dumps([str(x['n']) for x in l] or ['none']))" "$J")
+          echo "3D insert list: $L3"
+          echo "inserts3d=$L3" >> "$GITHUB_OUTPUT"
 
   board:
     needs: plan
@@ -96,9 +100,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "insert-${{ matrix.n }}", path: inserts/, retention-days: 3, if-no-files-found: ignore }
 
+  inserts3d:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(needs.plan.outputs.inserts3d) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q kit.zip && bash kit/setup.sh
+      - run: bash kit/insert3d.sh ${{ matrix.n }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "insert3d-${{ matrix.n }}", path: inserts3d/, retention-days: 3, if-no-files-found: ignore }
+
   assemble:
-    needs: [board, inserts]
-    if: always() && needs.board.result == 'success' && needs.inserts.result == 'success'
+    needs: [board, inserts, inserts3d]
+    if: always() && needs.board.result == 'success' && needs.inserts.result == 'success' && needs.inserts3d.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -108,6 +127,9 @@ jobs:
         with: { pattern: "board-part-*", path: parts, merge-multiple: true }
       - uses: actions/download-artifact@v4
         with: { pattern: "insert-*", path: inserts, merge-multiple: true }
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with: { pattern: "insert3d-*", path: inserts3d, merge-multiple: true }
         continue-on-error: true
       - run: bash kit/assemble.sh
       - uses: actions/upload-artifact@v4
